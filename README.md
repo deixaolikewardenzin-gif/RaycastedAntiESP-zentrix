@@ -1,3 +1,7 @@
+> **This is a modified version.** RaycastedAntiESP-zentrix is based on [RaycastedAntiESP](https://github.com/Cubicake/RaycastedAntiESP) v0.7.2-Paper-v0.10.2 by Cubicake, modified by ZentrixMC on 2026-12-28. It is not the original project and is not supported by its author.
+>
+> Changes: hidden blocks use a replacement block that matches the dimension, and the credits command names this version. License: AGPL-3.0-only, same as the original.
+
 RaycastedAntiESP is a packet-based plugin for Paper, Folia, and its forks that hides entities (including players) and tile entities (blocks such as chests, banners, signs, etc) from players if they would not be visible to a legitimate player. It is **unbypassable** by design, as packets sent by the server are blocked from reaching the client unless the block/entity has been confirmed to be visible.
 This limits the usefulness of unfair advantages such as cheat clients, freecam, and x-ray, and completely blocks pie-ray.
 

@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
+ * Modified by ZentrixMC on 2026-12-28: hidden blocks use a disguise that exists in the dimension.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -13,6 +14,7 @@ import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.protocol.world.chunk.Column;
+import com.github.retrooper.packetevents.protocol.world.dimension.DimensionType;
 import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.server.*;
 import games.cubi.locatables.api.BlockSpatial;
@@ -39,11 +41,17 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
 import java.util.function.IntSupplier;
+import java.util.function.IntUnaryOperator;
 
 public abstract class PacketEventsBlockViewController implements PacketListener {
     private final BlockInfoResolver blockInfoResolver;
-    private final ChunkParser mutatingChunkParser;
-    private final ChunkParser nonMutatingChunkParser;
+    protected static final int OVERWORLD = 0;
+    protected static final int NETHER = 1;
+    protected static final int END = 2;
+
+    // One parser per dimension, because each parser holds the disguise it writes into chunks.
+    private final ChunkParser[] mutatingChunkParsers = new ChunkParser[3];
+    private final ChunkParser[] nonMutatingChunkParsers = new ChunkParser[3];
     private final IntSupplier currentTickSupplier;
     private final PacketEventsCommonViewController common;
     private TileEntityConfig tileEntityConfig = null;
@@ -52,16 +60,36 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         this.blockInfoResolver = blockInfoResolver;
         this.currentTickSupplier = currentTickSupplier;
         common = PacketEventsCommonViewController.get(currentTickSupplier);
-        if (trackAllBlocks) {
-            mutatingChunkParser = new BlockChunkParser(blockInfoResolver, this::getHiddenBlockId);
-            nonMutatingChunkParser = new NonMutatingBlockChunkParser(blockInfoResolver, this::getHiddenBlockId);
-        } else {
-            mutatingChunkParser = new OcclusionChunkParser(blockInfoResolver, this::getHiddenBlockId);
-            nonMutatingChunkParser = new NonMutatingOcclusionChunkParser(blockInfoResolver, this::getHiddenBlockId);
+        for (int i = OVERWORLD; i <= END; i++) {
+            final int dimension = i;
+            IntUnaryOperator hiddenBlockId = blockY -> getHiddenBlockId(dimension, blockY);
+            if (trackAllBlocks) {
+                mutatingChunkParsers[i] = new BlockChunkParser(blockInfoResolver, hiddenBlockId);
+                nonMutatingChunkParsers[i] = new NonMutatingBlockChunkParser(blockInfoResolver, hiddenBlockId);
+            } else {
+                mutatingChunkParsers[i] = new OcclusionChunkParser(blockInfoResolver, hiddenBlockId);
+                nonMutatingChunkParsers[i] = new NonMutatingOcclusionChunkParser(blockInfoResolver, hiddenBlockId);
+            }
         }
     }
 
-    protected abstract int getHiddenBlockId(int blockY);
+    /**
+     * @param dimension {@link #OVERWORLD}, {@link #NETHER} or {@link #END}
+     */
+    protected abstract int getHiddenBlockId(int dimension, int blockY);
+
+    /** Unknown or custom dimensions use the overworld disguise. */
+    static int dimensionOf(User viewer) {
+        DimensionType type = viewer.getDimensionType();
+        if (type == null || type.getName() == null) {
+            return OVERWORLD;
+        }
+        return switch (type.getName().toString()) {
+            case "minecraft:the_nether" -> NETHER;
+            case "minecraft:the_end" -> END;
+            default -> OVERWORLD;
+        };
+    }
 
     public void removeViewer(UUID viewerUUID) {
     }
@@ -113,7 +141,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
             handleSingleBlockChange(event, viewer, playerData, world, packet, tileChecksEnabled);
         } else if (event.getPacketType() == PacketType.Play.Server.MULTI_BLOCK_CHANGE) {
             WrapperPlayServerMultiBlockChange packet = new WrapperPlayServerMultiBlockChange(event);
-            handleMultiBlockChange(event, blockView, world, packet, playerData.ownLocation(), tileChecksEnabled);
+            handleMultiBlockChange(event, viewer, blockView, world, packet, playerData.ownLocation(), tileChecksEnabled);
         } else if (event.getPacketType() == PacketType.Play.Server.BLOCK_ENTITY_DATA) {
             WrapperPlayServerBlockEntityData packet = new WrapperPlayServerBlockEntityData(event);
             ImmutableBlockSpatialImpl position = new ImmutableBlockSpatialImpl(packet.getPosition().getX(), packet.getPosition().getY(), packet.getPosition().getZ());
@@ -135,7 +163,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
             }
         } else if (event.getPacketType() == PacketType.Play.Server.CHUNK_DATA) {
             WrapperPlayServerChunkData packet = new WrapperPlayServerChunkData(event);
-            ChunkParser parser = tileChecksEnabled ? mutatingChunkParser : nonMutatingChunkParser;
+            ChunkParser parser = (tileChecksEnabled ? mutatingChunkParsers : nonMutatingChunkParsers)[dimensionOf(viewer)];
             @Nullable Column result = parser.parse(blockView, world, packet.getColumn(), playerData.nettyData().getCurrentWorldMinHeight() >> 4);
             if (result != null) {
                 packet.setColumn(result);
@@ -152,7 +180,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         blockView.removeChunk(world, packet.getChunkX(), packet.getChunkZ());
     }
 
-    private void handleMultiBlockChange(PacketSendEvent event, BlockView blockView, UUID world, WrapperPlayServerMultiBlockChange packet, Locatable playerLocation, boolean tileChecksEnabled) {
+    private void handleMultiBlockChange(PacketSendEvent event, User viewer, BlockView blockView, UUID world, WrapperPlayServerMultiBlockChange packet, Locatable playerLocation, boolean tileChecksEnabled) {
         MutableBlockSpatialImpl key = new MutableBlockSpatialImpl(0, 0, 0);
         for (WrapperPlayServerMultiBlockChange.EncodedBlock change : packet.getBlocks()) {
             char blockID = (char) change.getBlockId();
@@ -167,7 +195,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                 } else if (state != null) {
                     boolean visible = state.visible();
                     if (!visible) {
-                        change.setBlockId(getHiddenBlockId(key.blockY()));
+                        change.setBlockId(getHiddenBlockId(dimensionOf(viewer), key.blockY()));
                         event.markForReEncode(true);
                     }
                     state.setClientVisible(visible);
@@ -236,7 +264,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                     return;
                 }
                 if (state.clientVisible()) {
-                    viewer.writePacketSilently(getBlockChangeWith(tileEntity.blockX(), tileEntity.blockY(), tileEntity.blockZ(), getHiddenBlockId(tileEntity.blockY())));
+                    viewer.writePacketSilently(getBlockChangeWith(tileEntity.blockX(), tileEntity.blockY(), tileEntity.blockZ(), getHiddenBlockId(dimensionOf(viewer), tileEntity.blockY())));
                     state.setClientVisible(false);
                 }
             }
@@ -293,7 +321,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
     private void sendHiddenBlock(User viewer, BlockSpatial location) {
         viewer.writePacketSilently(new WrapperPlayServerBlockChange(
                 new Vector3i(location.blockX(), location.blockY(), location.blockZ()),
-                getHiddenBlockId(location.blockY())
+                getHiddenBlockId(dimensionOf(viewer), location.blockY())
         ));
     }
 
