@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
  * Modified by ZentrixMC on 2026-12-28: hidden blocks use a disguise that exists in the dimension.
+ * Modified by ZentrixMC on 2026-12-28: hidden tile entities no longer send updates, block events, level events or break stages.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -39,6 +40,8 @@ import games.cubi.raycastedantiesp.packetevents.viewcontrollers.chunkparser.NonM
 import games.cubi.raycastedantiesp.packetevents.viewcontrollers.chunkparser.OcclusionChunkParser;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
@@ -161,6 +164,15 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                     tileEntity.setClientVisible(false);
                 }
             }
+        } else if (tileChecksEnabled && event.getPacketType() == PacketType.Play.Server.BLOCK_ACTION) {
+            cancelIfHidden(event, blockView, world, new WrapperPlayServerBlockAction(event).getBlockPosition());
+        } else if (tileChecksEnabled && event.getPacketType() == PacketType.Play.Server.BLOCK_BREAK_ANIMATION) {
+            cancelIfHidden(event, blockView, world, new WrapperPlayServerBlockBreakAnimation(event).getBlockPosition());
+        } else if (tileChecksEnabled && event.getPacketType() == PacketType.Play.Server.EFFECT) {
+            WrapperPlayServerEffect packet = new WrapperPlayServerEffect(event);
+            if (!packet.isGlobalEvent()) {
+                cancelIfHidden(event, blockView, world, packet.getPosition());
+            }
         } else if (event.getPacketType() == PacketType.Play.Server.CHUNK_DATA) {
             WrapperPlayServerChunkData packet = new WrapperPlayServerChunkData(event);
             ChunkParser parser = (tileChecksEnabled ? mutatingChunkParsers : nonMutatingChunkParsers)[dimensionOf(viewer)];
@@ -176,19 +188,36 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         }
     }
 
+    /** The client only has the disguise here, so anything positioned on it would reveal the hidden tile entity. */
+    private static void cancelIfHidden(PacketSendEvent event, BlockView blockView, UUID world, Vector3i position) {
+        TrackedTileEntity<?> state = blockView.getTrackedTileEntity(world, new ImmutableBlockSpatialImpl(position.getX(), position.getY(), position.getZ()));
+        if (state != null && (!state.visible() || !state.clientVisible())) {
+            event.setCancelled(true);
+        }
+    }
+
+    /** Must be read before the tile entity is updated: true only if the client already received the disguise. */
+    private static boolean isDisguised(BlockView blockView, UUID world, BlockSpatial position) {
+        TrackedTileEntity<?> state = blockView.getTrackedTileEntity(world, position);
+        return state != null && !state.clientVisible();
+    }
+
     private void removeChunk(WrapperPlayServerUnloadChunk packet, BlockView blockView, UUID world) {
         blockView.removeChunk(world, packet.getChunkX(), packet.getChunkZ());
     }
 
     private void handleMultiBlockChange(PacketSendEvent event, User viewer, BlockView blockView, UUID world, WrapperPlayServerMultiBlockChange packet, Locatable playerLocation, boolean tileChecksEnabled) {
         MutableBlockSpatialImpl key = new MutableBlockSpatialImpl(0, 0, 0);
+        List<WrapperPlayServerMultiBlockChange.EncodedBlock> outbound = new ArrayList<>(packet.getBlocks().length);
         for (WrapperPlayServerMultiBlockChange.EncodedBlock change : packet.getBlocks()) {
+            boolean silent = false;
             char blockID = (char) change.getBlockId();
             boolean tileEntity = blockInfoResolver.isTileEntity(blockID);
             blockView.upsertBlock(world, change.getX(), change.getY(), change.getZ(), blockID);
             key.setBlockPosition(change.getX(), change.getY(), change.getZ());
             if (tileEntity) {
                 boolean visibleIfNew = !tileChecksEnabled || visibleIfNew(key, playerLocation, world);
+                boolean disguised = isDisguised(blockView, world, key);
                 TrackedTileEntity<?> state = blockView.updateOrInsertTileEntity(world, key, blockID, visibleIfNew);
                 if (!tileChecksEnabled) {
                     blockView.recordOutboundTileEntityVisibility(state, true);
@@ -197,12 +226,22 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                     if (!visible) {
                         change.setBlockId(getHiddenBlockId(dimensionOf(viewer), key.blockY()));
                         event.markForReEncode(true);
+                        silent = disguised;
                     }
                     state.setClientVisible(visible);
                 }
             } else {
                 blockView.removeTileEntity(world, key);
             }
+            if (!silent) {
+                outbound.add(change);
+            }
+        }
+        if (outbound.isEmpty()) {
+            event.setCancelled(true);
+        } else if (outbound.size() != packet.getBlocks().length) {
+            packet.setBlocks(outbound.toArray(new WrapperPlayServerMultiBlockChange.EncodedBlock[0]));
+            event.markForReEncode(true);
         }
     }
 
@@ -302,6 +341,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         playerData.blockView().upsertBlock(world, position.getX(), position.getY(), position.getZ(), blockID);
         if (tileEntity) {
             boolean visibleIfNew = !tileChecksEnabled || visibleIfNew(location, playerData.ownLocation(), world);
+            boolean disguised = isDisguised(playerData.blockView(), world, location);
             TrackedTileEntity<?> state = playerData.blockView().updateOrInsertTileEntity(world, location, blockID, visibleIfNew);
             if (!tileChecksEnabled) {
                 playerData.blockView().recordOutboundTileEntityVisibility(state, true);
@@ -309,7 +349,9 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                 boolean visible = state.visible();
                 if (!visible) {
                     event.setCancelled(true);
-                    sendHiddenBlock(viewer, location);
+                    if (!disguised) {
+                        sendHiddenBlock(viewer, location);
+                    }
                 }
                 state.setClientVisible(visible);
             }

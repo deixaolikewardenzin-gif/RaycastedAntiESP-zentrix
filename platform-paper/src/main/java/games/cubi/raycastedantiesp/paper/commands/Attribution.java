@@ -42,7 +42,7 @@ Note that using external software to remove this command (for example by using a
                 "\n" +
                 "Plugin developers:\n" +
                 "- Cubicake (Sole developer, creator and maintainer of RaycastedAntiESP)\n" +
-                "- ZentrixMC (this fork: dimension-aware disguise for hidden blocks)\n" +
+                "- ZentrixMC (this fork: dimension-aware disguise, hidden blocks send no updates)\n" +
                 /*
                 * "- Feel free to add your name here as the developer of your fork!\n" +
                 * */
