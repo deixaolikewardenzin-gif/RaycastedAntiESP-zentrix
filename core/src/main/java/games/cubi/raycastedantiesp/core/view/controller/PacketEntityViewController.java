@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
+ * Modified by ZentrixMC on 2026-12-29: text displays mounted on a player are shown and hidden together with that player.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -14,6 +15,7 @@ import games.cubi.raycastedantiesp.core.config.raycast.EntityConfig;
 import games.cubi.raycastedantiesp.core.config.raycast.PlayerConfig;
 import games.cubi.raycastedantiesp.core.config.raycast.RaycastConfig;
 import games.cubi.raycastedantiesp.core.entity.EntityBypassRegistry;
+import games.cubi.raycastedantiesp.core.entity.MountedDisplayRegistry;
 import games.cubi.raycastedantiesp.core.tracked.NettyEntity;
 import games.cubi.raycastedantiesp.core.players.NettyData;
 import games.cubi.raycastedantiesp.core.players.PlayerData;
@@ -124,6 +126,15 @@ public abstract class PacketEntityViewController<P> {
         RaycastConfig config = (isPlayer) ? playerConfig : entityConfig;
 
         if (config.enabled()) {
+            if (!isPlayer && MountedDisplayRegistry.isManaged(entity.entityID())) {
+                // Held back until its vehicle is on the client, whatever the distance is.
+                boolean hold = !playerData.hasBypassPermission();
+                entity.setVisible(!hold);
+                entity.setClientVisible(!hold);
+                entity.setLastChecked(currentTick);
+                insertEntityToEntityView(entity, playerData, world);
+                return hold;
+            }
             Locatable ownLocation = playerData.ownLocation();
             boolean staleOwnLocation = ownLocation == null || ownLocation.world() == null || !ownLocation.world().equals(world);
             double distanceSquared = staleOwnLocation ? Double.POSITIVE_INFINITY : ownLocation.distanceSquared(entity);

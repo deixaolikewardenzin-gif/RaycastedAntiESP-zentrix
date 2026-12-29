@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
+ * Modified by ZentrixMC on 2026-12-29: text displays mounted on a player are shown and hidden together with that player.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -12,6 +13,7 @@ import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import com.destroystokyo.paper.event.server.ServerTickStartEvent;
 import games.cubi.logs.Logger;
 import games.cubi.raycastedantiesp.core.entity.EntityBypassRegistry;
+import games.cubi.raycastedantiesp.core.entity.MountedDisplayRegistry;
 import games.cubi.raycastedantiesp.core.config.ConfigManager;
 import games.cubi.raycastedantiesp.core.players.PlayerRegistry;
 import games.cubi.raycastedantiesp.paper.engine.PaperAsyncEngine;
@@ -22,9 +24,12 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.entity.EntitySpawnEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -56,6 +61,23 @@ public class EventListener extends PaperListener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) //Paper ignoreCancelled means "do not run this method if the event is cancelled", not "run even if cancelled"
     public void onEntityRemove(EntityRemoveEvent event) {
         EntityBypassRegistry.markEntityDespawned(event.getEntity().getEntityId());
+        MountedDisplayRegistry.markEntityDespawned(event.getEntity().getEntityId());
+    }
+
+    /** A name tag is spawned at its player and mounted right after, but its spawn packet leaves in between. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDisplaySpawn(EntitySpawnEvent event) {
+        if (event.getEntity() instanceof TextDisplay && !event.getLocation().getNearbyPlayers(2).isEmpty()) {
+            MountedDisplayRegistry.addPending(event.getEntity().getEntityId());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDisplayMount(EntityMountEvent event) {
+        if (event.getEntity() instanceof TextDisplay && event.getMount() instanceof Player) {
+            MountedDisplayRegistry.addMounted(event.getEntity().getEntityId());
+            EntityBypassRegistry.markEntityDespawned(event.getEntity().getEntityId());
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST) //Runs first

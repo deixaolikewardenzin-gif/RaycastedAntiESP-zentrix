@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
+ * Modified by ZentrixMC on 2026-12-29: text displays mounted on a player are shown and hidden together with that player.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -17,6 +18,8 @@ import games.cubi.raycastedantiesp.core.config.raycast.EntityConfig;
 import games.cubi.raycastedantiesp.core.config.raycast.PlayerConfig;
 import games.cubi.raycastedantiesp.core.config.raycast.TileEntityConfig;
 import games.cubi.raycastedantiesp.core.entity.EntityBypassRegistry;
+import games.cubi.raycastedantiesp.core.config.raycast.EntityTypeExclusions;
+import games.cubi.raycastedantiesp.core.entity.MountedDisplayRegistry;
 import games.cubi.raycastedantiesp.core.tracked.NettyEntity;
 import games.cubi.raycastedantiesp.core.players.PlayerData;
 import games.cubi.raycastedantiesp.core.players.PlayerRegistry;
@@ -384,6 +387,21 @@ public abstract class AsyncEngine implements Engine {
         EntityView<?> entityView = player.entityView();
 
         int checked = entityView.forEachNeedingRecheckEntity(entityConfig.getVisibleRecheckIntervalTicks(), currentTick, !(timings instanceof TickTimingBatchNoOp), worldEpoch, entity -> {
+            if (MountedDisplayRegistry.isManaged(entity.entityID())) {
+                if (attachedToAlwaysVisibleEntityOrSelf(player, entityView, entity, currentTick, worldEpoch)) {
+                    return;
+                }
+                if (entity.vehicleID() != NettyEntity.NO_VEHICLE) {
+                    return; // The packet layer shows and hides it in the same step as its vehicle.
+                }
+                if (!MountedDisplayRegistry.isMounted(entity.entityID()) && EntityTypeExclusions.excludes(entity.entityType())) {
+                    // Spawned next to a player but never mounted, so it is an ordinary excluded display.
+                    if (!entity.visible() && currentTick - entity.lastChecked() >= MountedDisplayRegistry.PENDING_TICKS) {
+                        entityView.setVisibility(entity, true, currentTick, worldEpoch);
+                    }
+                    return;
+                }
+            }
             if (entity.glowing()) {
                 entityView.setVisibility(entity, true, currentTick, worldEpoch);
                 return;

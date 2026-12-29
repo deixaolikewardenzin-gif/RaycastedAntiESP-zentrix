@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright © 2026 Cubicake.
+ * Modified by ZentrixMC on 2026-12-29: text displays mounted on a player are shown and hidden together with that player.
  * This file is part of RaycastedAntiESP.
  * RaycastedAntiESP is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3.0 only, which can be accessed at https://www.gnu.org/licenses/agpl-3.0.html.
  * See README.md for warranty disclaimer and further information.
@@ -27,6 +28,7 @@ import games.cubi.raycastedantiesp.core.config.ConfigManager;
 import games.cubi.logs.Logger;
 import games.cubi.raycastedantiesp.core.config.raycast.EntityTypeExclusions;
 import games.cubi.raycastedantiesp.core.entity.EntityBypassRegistry;
+import games.cubi.raycastedantiesp.core.entity.MountedDisplayRegistry;
 import games.cubi.raycastedantiesp.core.tracked.NettyEntity;
 import games.cubi.raycastedantiesp.core.tracked.TrackedEntity;
 import games.cubi.raycastedantiesp.core.players.PlayerData;
@@ -166,6 +168,14 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
                 int entityID = packet.getEntityId();
                 if (handleEntitySpawn(packet, entityID, isPlayer, playerData, world, currentTick) == REQUIRE_EVENT_CANCELLATION)
                     event.setCancelled(true);
+                if (isPlayer) {
+                    event.getTasksAfterSend().add(() -> {
+                        syncMountedDisplays(playerData, viewer, playerData.entityFromID(entityID));
+                        viewer.flushPackets();
+                    });
+                } else if (MountedDisplayRegistry.isManaged(entityID)) {
+                    syncVehicleOfMountedDisplay(playerData, viewer, entityID);
+                }
                 event.getTasksAfterSend().add(() -> replayTrackedEntityRelationships(viewer, playerData, entityID));
             }
             case PacketType.Play.Server.ENTITY_ANIMATION -> {
@@ -253,6 +263,9 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
                 WrapperPlayServerSetPassengers packet = new WrapperPlayServerSetPassengers(event);
                 if (handleEntityPassengers(packet.getEntityId(), packet.getPassengers(), playerData, currentTick) == REQUIRE_EVENT_CANCELLATION)
                     event.setCancelled(true);
+                if (MountedDisplayRegistry.containsMounted(packet.getPassengers())) {
+                    syncMountedDisplays(playerData, viewer, playerData.entityFromID(packet.getEntityId()));
+                }
             }
             case PacketType.Play.Server.DESTROY_ENTITIES -> {
                 WrapperPlayServerDestroyEntities packet = new WrapperPlayServerDestroyEntities(event);
@@ -290,6 +303,9 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
             return true;
         }
         if (isPlayer || !EntityTypeExclusions.excludes(getPrimitiveEntityType(packet.getEntityType()))) {
+            return false;
+        }
+        if (MountedDisplayRegistry.isManaged(entityID)) {
             return false;
         }
         EntityBypassRegistry.addEntity(entityID);
@@ -480,7 +496,12 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
             playerData.nettyData().addPostEntitySpawnTask(entityID, new PECacheablePacketReconciliationTask(playerData, entityID, packet, currentTick));
             return;
         }
-        ensureReplayData((PacketEventsEntity) entity).addPacket(packet);
+        PacketEventsEntityReplayData replayData = ensureReplayData((PacketEventsEntity) entity);
+        if (packet instanceof WrapperPlayServerEntityMetadata metadata && MountedDisplayRegistry.isManaged(entityID)) {
+            replayData.mergeMetadata(metadata); // Name tags change text for hours, so keep the latest state instead of every packet.
+            return;
+        }
+        replayData.addPacket(packet);
     }
 
     @Override
@@ -591,6 +612,45 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
                 entity.setClientVisible(true);
             }
             case NONE -> {}
+        }
+        if (type != EntityViewTransition.Type.FORGET) {
+            syncMountedDisplays(data, viewer, entity);
+        }
+    }
+
+    private void syncVehicleOfMountedDisplay(PlayerData data, User viewer, int displayID) {
+        NettyEntity<?> display = data.entityFromID(displayID);
+        if (display != null && display.vehicleID() != NO_VEHICLE && !isBypassed(display.vehicleID())) {
+            syncMountedDisplays(data, viewer, data.entityFromID(display.vehicleID()));
+        }
+    }
+
+    /**
+     * Gives every text display mounted on {@code vehicle} the client visibility of that vehicle, in the same step.
+     * Netty thread only.
+     */
+    private void syncMountedDisplays(PlayerData data, User viewer, @Nullable NettyEntity<?> vehicle) {
+        if (vehicle == null || vehicle.isSelfEntity() || entityConfig == null || !entityConfig.enabled()) {
+            return;
+        }
+        int[] passengerIDs = vehicle.passengerIDs();
+        if (!MountedDisplayRegistry.containsMounted(passengerIDs)) {
+            return;
+        }
+        boolean show = data.hasBypassPermission() || (vehicle.visible() && vehicle.clientVisible());
+        int worldEpoch = data.acquireWorldEpoch();
+        for (int passengerID : passengerIDs) {
+            if (!MountedDisplayRegistry.isMounted(passengerID) || !data.entityView().exists(passengerID)) {
+                continue;
+            }
+            NettyEntity<?> display = data.entityFromID(passengerID);
+            if (display == null || (display.visible() == show && display.clientVisible() == show)) {
+                continue;
+            }
+            if (data.entityView().recordDirectVisibility(display, show, CURRENT_TICK_SUPPLIER.getAsInt(), worldEpoch)) {
+                processEntityTransition(data, viewer, cast(data.entityView()), worldEpoch,
+                        show ? EntityViewTransition.Type.SHOW : EntityViewTransition.Type.HIDE, display, worldEpoch);
+            }
         }
     }
 
@@ -836,7 +896,9 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
         if (sendSpawnPacket) {
             viewer.writePacketSilently(buildSpawnPacket(entity));
         }
-        sendEntityAbsoluteCorrection(viewer, entity);
+        if (!sendSpawnPacket || !MountedDisplayRegistry.isManaged(entity.entityID())) { // Vanilla sends no correction, and a display would interpolate it.
+            sendEntityAbsoluteCorrection(viewer, entity);
+        }
 
         for (PacketWrapper<?> cachedPacket : replayData.getPackets()) {
             if (cachedPacket.getClass() == WrapperPlayServerEntityMetadata.class) {
